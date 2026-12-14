@@ -131,3 +131,31 @@ def test_dry_run_that_cannot_reach_the_target_ends_at_the_time_limit(tmp_path):
     assert s.reason == "time_budget" and s.n_failed == 0
     run, results = check_run(tmp_path / "run")
     assert s.llm_calls > 3 and all(d["score"] < 99 for d in results)
+
+
+def test_every_iteration_records_its_timings(tmp_path):
+    b = copy_bundle(tmp_path, "SWARM = make_swarm(n=4, parts=4, target=99, seconds=5, pause=0.05, locked=True, hints=False)")
+    s = run_bundle(b, tmp_path / "run", use_fake=True, grace=3.0)
+    assert s.n_failed == 0 and len(load_bundle(b).agents()) == 4 + 1       # parts=4: four workers and the orchestrator
+    contribs = [e["data"] for e in load_run(tmp_path / "run").events if e["type"] == "contribution"]
+    assert len(contribs) > 8
+    for d in contribs:
+        parts = d["it_read"] + d["it_llm"] + d["it_lock_wait"] + d["it_lock_held"]
+        assert d["it_total"] >= parts - 0.002 and d["it_llm"] > 0 and d["it_lock_held"] > 0 and d["prompt_chars"] > 0
+    notes = [e["data"] for e in load_run(tmp_path / "run").events if e["type"] == "note" and "lock_wait" in e["data"]]
+    assert len(notes) == len(contribs)                                    # one lock take per iteration
+
+
+def test_unlocked_iterations_have_zero_lock_times(tmp_path):
+    b = copy_bundle(tmp_path, "SWARM = make_swarm(k=1, target=99, seconds=4, pause=0.05)")
+    run_bundle(b, tmp_path / "run", use_fake=True, grace=3.0)
+    contribs = [e["data"] for e in load_run(tmp_path / "run").events if e["type"] == "contribution"]
+    assert contribs and all(d["it_lock_wait"] == d["it_lock_held"] == 0.0 for d in contribs)
+
+
+def test_run_can_continue_past_the_target(tmp_path):
+    b = copy_bundle(tmp_path, "SWARM = make_swarm(k=1, target=3, seconds=6, pause=0.05, stop_at_target=False)")
+    s = run_bundle(b, tmp_path / "run", use_fake=True, grace=3.0)
+    assert s.reason == "time_budget" and s.n_failed == 0                  # it did not stop when the target was reached
+    results = [e["data"] for e in load_run(tmp_path / "run").events if e["type"] == "result"]
+    assert any(d["ok"] and d["score"] >= 3 for d in results)               # but the first hit is still on record
