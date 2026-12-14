@@ -46,6 +46,7 @@ python -m agent_swarm.runner BUNDLE --check                        # validate on
 python -m agent_swarm.runner BUNDLE RUN_DIR --fake                 # dry run with the bundle's stand-in model
 python -m agent_swarm.runner BUNDLE RUN_DIR --base-url http://NODE:8000/v1   # real run (several URLs allowed)
 python -m agent_swarm.runner BUNDLE RUN_DIR --fake --set k=3 --arm "27 workers"  # settings for the bundle's make_swarm(**settings); no copied bundles
+aurora/run_swarm.sh BUNDLE RUN_DIR SERVERS_DIR --set n=6 --arm notes   # several nodes: one runner per node (--node-rank/--node-count), agents dealt n % nodes
 ```
 
 Tests: `PYTHONPATH=src python -m pytest tests examples/capset/tests` (the cap-set exact-solver

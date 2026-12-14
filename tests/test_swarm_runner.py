@@ -5,6 +5,9 @@ Run:  python -m pytest tests/test_swarm_runner.py -q
 """
 
 import json
+import os
+import subprocess
+import sys
 import textwrap
 import threading
 import time
@@ -47,6 +50,10 @@ def polite(ctx):
 def stopper(ctx):
     time.sleep(0.5)
     ctx.request_stop()
+
+def where(ctx):
+    import os
+    (ctx.shared_dir / (ctx.name + ".pid")).write_text(str(os.getppid()))   # parent = the runner that started us
 
 def greedy(ctx):
     for _ in range(5):
@@ -359,3 +366,65 @@ def test_a_run_with_settings_records_them_and_every_agent_uses_them(tmp_path):
     assert all(st["state"] == "done" for st in states(tmp_path / "run").values())
     assert runner_main([str(b), str(tmp_path / "run2"), "--fake", "--set", "bogus=1"]) == 2   # a bad setting stops before any process starts
     assert not (tmp_path / "run2").exists()
+
+
+# --------------------------------------------------------------------------- several nodes (two runners on one machine)
+
+def start_node(bundle, run_dir, rank, count, *extra):
+    cmd = [sys.executable, "-m", "agent_swarm.runner", str(bundle), str(run_dir), "--fake",
+           "--node-rank", str(rank), "--node-count", str(count), *extra]
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def finish(*procs, timeout=90):
+    return [p.communicate(timeout=timeout)[0] for p in procs]
+
+
+def test_agents_are_dealt_to_nodes_round_robin_and_one_run_is_logged(tmp_path):
+    b = make_bundle(tmp_path / "b", 'Role("w", "agents.py:where", count=5)')
+    run = tmp_path / "run"
+    nodes = [start_node(b, run, r, 2) for r in (1, 0)]                     # the follower may start first
+    finish(*nodes)
+    assert [n.returncode for n in nodes] == [0, 0]
+    pid = {i: int((run / "shared" / f"w-0{i}.pid").read_text()) for i in range(5)}
+    assert pid[0] == pid[2] == pid[4] != pid[1] and pid[1] == pid[3]       # agent n runs on node n % 2
+    assert {st["state"] for st in states(run).values()} == {"done"} and len(states(run)) == 5
+    meta = load_run(run).meta
+    assert meta["n_agents"] == 5 and meta["node_count"] == 2
+    assert len(events(run, "run_start")) == 1 and len(events(run, "run_end")) == 1
+    end = events(run, "run_end")[0]["data"]
+    assert end["reason"] == "finished" and end["nodes"] == 2 and end["missing_nodes"] == [] and end["n_failed"] == 0
+
+
+def test_node_counts_are_summed_and_a_failure_on_any_node_is_reported(tmp_path):
+    b = make_bundle(tmp_path / "b", 'Role("worker", "agents.py:worker", count=3), Role("bad", "agents.py:crasher")')
+    run = tmp_path / "run"                                                 # worker-00, 02 and bad-00 are on node 0 / 1 as n % 2
+    finish(*[start_node(b, run, r, 2) for r in (0, 1)])
+    end = events(run, "run_end")[0]["data"]
+    assert end["reason"] == "agent_error" and end["failed"] == ["bad-00"] and end["llm_calls"] == 3
+
+
+def test_a_stop_request_on_one_node_stops_the_other(tmp_path):
+    # polite-00, 01, 02 are agents 0-2; the stopper is agent 3 and runs on node 1; polite-00 and -02 are on node 0
+    b = make_bundle(tmp_path / "b", 'Role("p", "agents.py:polite", count=3), Role("s", "agents.py:stopper")', "Budget(max_seconds=120)")
+    run = tmp_path / "run"
+    t0 = time.time()
+    finish(*[start_node(b, run, r, 2) for r in (0, 1)])
+    assert time.time() - t0 < 60
+    assert events(run, "run_end")[0]["data"]["reason"] == "stopped"
+    assert {st["state"] for st in states(run).values()} == {"done"}
+
+
+def test_a_node_that_never_hears_from_rank_zero_gives_up(tmp_path):
+    b = make_bundle(tmp_path / "b", 'Role("w", "agents.py:worker")')
+    with pytest.raises(BundleError, match="never wrote"):
+        run_bundle(b, tmp_path / "run", use_fake=True, node_rank=1, node_count=2, node_wait=0.5)
+    with pytest.raises(BundleError, match="node rank"):
+        run_bundle(b, tmp_path / "run", use_fake=True, node_rank=2, node_count=2)
+
+
+def test_a_node_that_does_not_report_is_listed_as_missing(tmp_path):
+    b = make_bundle(tmp_path / "b", 'Role("w", "agents.py:worker", count=2)')
+    s = run_bundle(b, tmp_path / "run", use_fake=True, node_rank=0, node_count=2, grace=0.5, node_wait=0.5)   # rank 1 never starts
+    end = events(tmp_path / "run", "run_end")[0]["data"]
+    assert end["missing_nodes"] == [1] and s.reason == "agent_error"
