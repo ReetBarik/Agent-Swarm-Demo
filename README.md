@@ -26,10 +26,29 @@ written the way a scientist would write it. The framework never imports it.
 | `aurora/submit.sh` | `qsub` wrapper with 8b / 70b presets (`--dry-run` prints the command) |
 | `aurora/tools/` | `bcast.c` (parallel-FS -> node-local copy), vLLM model-info cache builder |
 | `examples/el/` | `batched_inference.py`, `request_driven.py` (ported from GettingStarted) |
-| `src/agent_swarm/` | the infrastructure package: `testing.py` (CPU test double), `eventlog.py` (run log: one file per writer, merged on read), `report.py` (progress chart and table from any run's logs; `python -m agent_swarm.report ROOT --target N`) |
-| `examples/capset/` | the cap-set demo, as a scientist's own problem: `capset_problem.py` (the card game, versions A and B), `capset_synthetic.py` (made-up runs to test the tools), `capset_board.py` (replay page; `python examples/capset/capset_board.py RUN_DIR... --out board.html`), `tests/` |
+| `src/agent_swarm/` | the infrastructure package: `swarm.py` (launch bundle: manifest and validation), `runner.py` (starts agents, enforces budgets, logs; `python -m agent_swarm.runner BUNDLE RUN_DIR`), `context.py` (what an agent's code gets: `ctx`), `model.py` (model client), `eventlog.py` (run log: one file per writer, merged on read), `report.py` (progress chart and table from any run's logs; `python -m agent_swarm.report ROOT --target N`), `testing.py` (CPU test double) |
+| `aurora/serve_vllm.sh`, `aurora/stop_servers.sh` | start and stop model servers on a compute node (not yet run on a node) |
+| `examples/capset/` | the cap-set demo, as a scientist's own problem: `capset_problem.py` (the card game, versions A and B), `bundles/markdown_notes/` (the baseline: agents share only a folder of notes), `capset_synthetic.py` (made-up runs to test the tools), `capset_board.py` (replay page; `python examples/capset/capset_board.py RUN_DIR... --out board.html`), `tests/` |
 | `tests/` | login-node checks of the infrastructure that need no GPU |
 | `upstream/` | untouched reference copies; see `PROVENANCE.md` |
+
+## Launching a swarm
+
+A scientist hands over a **bundle**: a folder with `swarm.py` (who exists, how many, budgets,
+which files to run), their own Python for each role (`def worker(ctx): ...`), and their prompts.
+The infrastructure validates it, starts the agents, gives each a small `ctx` (ask the model,
+log events, a shared folder, stop and budget checks) and records everything in one log format.
+What the agents do, and the loop they run, is entirely the bundle's. A working example:
+`examples/capset/bundles/markdown_notes/`.
+
+```bash
+python -m agent_swarm.runner BUNDLE --check                        # validate only, no compute
+python -m agent_swarm.runner BUNDLE RUN_DIR --fake                 # dry run with the bundle's stand-in model
+python -m agent_swarm.runner BUNDLE RUN_DIR --base-url http://NODE:8000/v1   # real run (several URLs allowed)
+```
+
+Tests: `PYTHONPATH=src python -m pytest tests examples/capset/tests` (the cap-set exact-solver
+test takes about two minutes). `tests/test_request_driven_plumbing.py` needs Ensemble Launcher.
 
 ## Pinned dependency
 
