@@ -1,0 +1,111 @@
+#!/bin/bash -l
+#PBS -N el-llm
+#PBS -l select=2
+#PBS -l walltime=00:30:00
+#PBS -q debug-scaling
+#PBS -l filesystems=home:flare
+#PBS -j oe
+#
+# Reproduces the GettingStarted EL/ examples (batched and request-driven vLLM inference).
+# Replaces the four upstream sub_el_*_aurora_*.sh scripts with one parameterized script.
+#
+# Do not qsub this directly: use aurora/submit.sh, which passes the project (-A), size
+# and the settings below. Submit from the repo root (PBS_O_WORKDIR must be the repo root).
+#
+# Settings (passed with qsub -v; defaults shown):
+#   MODE=request            batched | request
+#   MODEL=meta-llama/Llama-3.1-8B-Instruct
+#   TP_SIZE=1               tensor-parallel size (GPUs per engine)
+#   ENGINES_PER_NODE=12
+#   BATCH_SIZE=16
+#   PROMPT_FILE=/flare/datasets/prompts/prompts.jsonl
+
+set -e
+
+REPO_DIR="${PBS_O_WORKDIR}"
+cd "${REPO_DIR}"
+
+MODE="${MODE:-request}"
+MODEL="${MODEL:-meta-llama/Llama-3.1-8B-Instruct}"
+TP_SIZE="${TP_SIZE:-1}"
+ENGINES_PER_NODE="${ENGINES_PER_NODE:-12}"
+BATCH_SIZE="${BATCH_SIZE:-16}"
+PROMPT_FILE="${PROMPT_FILE:-/flare/datasets/prompts/prompts.jsonl}"
+
+case "${MODE}" in
+  batched) ENTRYPOINT="${REPO_DIR}/examples/el/batched_inference.py" ;;
+  request) ENTRYPOINT="${REPO_DIR}/examples/el/request_driven.py" ;;
+  *) echo "Error: MODE must be 'batched' or 'request', got '${MODE}'" >&2; exit 1 ;;
+esac
+
+# Load the modules
+module load frameworks
+module load mpifileutils
+module load xpu-smi
+module list
+
+# Upstream aborted here if HF_TOKEN was unset. Weights are read from local disk with
+# HF_HUB_OFFLINE=1 (below), so the token should not be needed; warn instead of failing.
+if [[ -z "${HF_TOKEN}" ]]; then
+    echo "Warning: HF_TOKEN is not set (offline mode is on, so it should not be needed)" >&2
+fi
+
+# Per-job working directory: EL writes ckpt_*/, logs/ and script_logs/ into the cwd.
+NODES=$(cat "${PBS_NODEFILE}" | wc -l)
+RUN_DIR="${REPO_DIR}/runs/${PBS_JOBID%%.*}"
+mkdir -p "${RUN_DIR}"
+
+# Compile bcast (copies files from the parallel file system to /tmp on every node)
+mpicc -O2 -o "${RUN_DIR}/bcast" "${REPO_DIR}/aurora/tools/bcast.c"
+
+# Build a virtual environment containing this package and the pinned Ensemble Launcher
+# (see pyproject.toml), then copy it to every node's /tmp.
+python -m venv /tmp/_env --system-site-packages
+source /tmp/_env/bin/activate
+pip install "${REPO_DIR}"
+mpiexec -np "${NODES}" -ppn 1 --cpu-bind numa "${RUN_DIR}/bcast" --no-root-write \
+  /tmp/_env /tmp
+
+# Move model weights to /tmp on the nodes
+MODEL_DIR="models--${MODEL//\//--}"
+MODEL_FLARE_PATH=/flare/datasets/model-weights/hub/$MODEL_DIR
+if [[ ! -e "$MODEL_FLARE_PATH" ]]; then
+    echo "Did not find model $MODEL_FLARE_PATH"
+    exit 1
+fi
+MODEL_TMP_PATH=/tmp/hf_home/hub/
+mpiexec -np "${NODES}" -ppn 1 --cpu-bind numa "${RUN_DIR}/bcast" \
+  "$MODEL_FLARE_PATH" "$MODEL_TMP_PATH"
+export HF_HOME=/tmp/hf_home
+
+# Pre-build vLLM model-info cache and move to other nodes
+export VLLM_CACHE_ROOT=/tmp/hf_home/hub/.vllm_cache
+echo "Building vLLM model-info cache in ${VLLM_CACHE_ROOT} ..."
+python "${REPO_DIR}/aurora/tools/vllm_build_model_cache.py"
+echo "Cache build complete."
+mpiexec -np "${NODES}" -ppn 1 --cpu-bind numa "${RUN_DIR}/bcast" --no-root-write \
+  "$VLLM_CACHE_ROOT" /tmp/hf_home/hub
+
+# Other env variables
+export TMPDIR=/tmp
+export OPENBLAS_NUM_THREADS=1
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+export ZE_FLAT_DEVICE_HIERARCHY=FLAT
+
+# Launch workflow
+EXTRA_ARGS=()
+if [[ "${MODE}" == "request" ]]; then
+    EXTRA_ARGS+=(--actors_per_pool "${ENGINES_PER_NODE}")
+fi
+
+cd "${RUN_DIR}"
+echo -e "\n\nLaunching ${MODE} run of ${MODEL} on ${NODES} nodes with ${ENGINES_PER_NODE} engines per node (job ${PBS_JOBID})..."
+python3 "${ENTRYPOINT}" \
+  --model_name "${MODEL}" \
+  --cache_dir "${HF_HOME}" \
+  --tp_size "${TP_SIZE}" \
+  --batch_size "${BATCH_SIZE}" \
+  --engines_per_node "${ENGINES_PER_NODE}" \
+  "${EXTRA_ARGS[@]}" \
+  --prompt_file "${PROMPT_FILE}"

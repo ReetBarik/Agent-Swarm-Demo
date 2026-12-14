@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-swarm"
+version = "0.0.1"
+description = "Agent swarms on Aurora, built on Ensemble Launcher"
+requires-python = ">=3.10"
+dependencies = [
+    # Pinned to an exact commit (tag v0.2.0rc2). PyPI only has 0.1.0, which is older and
+    # lacks the actor / inference APIs used here. Bump this deliberately, never float it.
+    "ensemble_launcher @ git+https://github.com/argonne-lcf/ensemble_launcher.git@a29d88f3f50f85b3f136dd5d0953bbc82a0d51c9",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

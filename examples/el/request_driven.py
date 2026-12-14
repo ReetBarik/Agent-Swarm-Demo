@@ -231,8 +231,18 @@ async def async_main():
             sys.exit(1)
 
         # Define function to call llm.generate() for all actors
-        async def _run_pool(pool_id, msg):
-            _, results = await pool_handle.invoke_all(msg, actor_id=pool_id)
+        # PORT NOTE: upstream called `pool_handle.invoke_all(msgs, actor_id=...)`, which
+        # was removed from ActorPool in EL ("revamped actors", 2026-06-25). The pinned EL
+        # exposes `invoke_all_children(action_name, args_list, kwargs_list)` and returns
+        # the list of per-actor results directly (no leading action-name element).
+        # CAUTION: replies on a handle are queued per action name, not per request, so
+        # concurrent pool calls can receive each other's replies. This is harmless here
+        # (results are only counted and every actor gets the same number of prompts), but
+        # it is not safe for anything that uses the returned content.
+        async def _run_pool(pool_id, args_list, kwargs):
+            results = await pool_handle.invoke_all_children(
+                "generate", args_list, kwargs, actor_id=pool_id
+            )
             print(f"Pool {pool_id.split(':')[0]} completed", flush=True)
             return results
 
@@ -242,10 +252,15 @@ async def async_main():
         tasks = []
         task_to_pool_idx = {}
         for idx, pid in enumerate(ready_pools):
-            messages = []
-            for chunk in prompt_chunks[idx * args.actors_per_pool : (idx + 1) * args.actors_per_pool]:
-                messages.append(("generate", (chunk,), {"sampling_params": vllm_sampling_params}))
-            t = asyncio.create_task(_run_pool(pid, messages))
+            args_list = [
+                (chunk,)
+                for chunk in prompt_chunks[
+                    idx * args.actors_per_pool : (idx + 1) * args.actors_per_pool
+                ]
+            ]
+            t = asyncio.create_task(
+                _run_pool(pid, args_list, {"sampling_params": vllm_sampling_params})
+            )
             tasks.append(t)
             task_to_pool_idx[t] = idx
 
@@ -277,7 +292,10 @@ async def async_main():
         rps = successful_requests / inf_time
 
         # Stop ActorPools
-        await pool_handle.stop()
+        # PORT NOTE: upstream called `pool_handle.stop()` with no target. In the pinned EL
+        # every action call on a handle needs `actor_id` (there is no default target), so
+        # stop each pool explicitly.
+        await asyncio.gather(*(pool_handle.stop(actor_id=pid) for pid in ready_pools))
         await pool_handle.close()
 
     tic = time.perf_counter()
