@@ -1,11 +1,11 @@
-"""Checks for the board view (agent_swarm.board). No agents, no GPU, no browser.
+"""Checks for the board view (capset_board). No agents, no GPU, no browser.
 
 The page's JavaScript cannot be run here (no JS engine or browser on the login node), so the
 logic that matters (layout, the pile at each moment, the Sets) is computed in Python and
 tested here; the script only draws it and is checked for balanced brackets and for the
 things it looks up in the page.
 
-Run:  python -m pytest tests/test_board.py -q
+Run:  python -m pytest examples/capset/tests/test_capset_board.py -q
 """
 
 import json
@@ -14,12 +14,12 @@ import re
 import pytest
 from lxml import html as lxml_html
 
-from agent_swarm.board import (
+from capset_board import (
     MAX_FRAMES, board_frames, frame_at, grid_layout, main as board_main, page_data, render_board_html, _thin,
 )
 from agent_swarm.eventlog import EventLog, find_runs, load_run, write_run_meta
-from agent_swarm.problems.capset import all_cards, card_to_str, find_sets
-from agent_swarm.synthetic import ARMS, simulate_run
+from capset_problem import all_cards, card_to_str, find_sets
+from capset_synthetic import ARMS, simulate_run
 
 
 # ------------------------------------------------------------------------------- layout
@@ -83,7 +83,7 @@ def test_frames_reproduce_every_official_result(synthetic_root):
                 continue
             f = frame_at(frames, e["t"] - t0)
             d = e["data"]
-            assert f["ok"] == d["ok"] and len(f["cards"]) == d["size"] and len(f["sets"]) == d["n_sets"], (run.arm, e["t"])
+            assert f["ok"] == d["ok"] and len(f["cards"]) == d["size"] and len(f["sets"]) == d["n_violations"], (run.arm, e["t"])
             codes = grid_layout(4, 2)["codes"]
             assert sorted(sorted(codes[i] for i in line) for line in f["sets"]) == sorted(sorted(line) for line in d["sets"])
             assert sorted(codes[i] for i in f["cards"]) == sorted(c for p in d["piles"].values() for c in p)
@@ -115,8 +115,8 @@ def test_results_only_runs_use_the_logged_cards(tmp_path):
     write_run_meta(tmp_path, arm="solo", n=2, k=0, target=4)
     with EventLog(tmp_path, "orchestrator") as log:
         log.emit("run_start", t=100.0)
-        log.emit("result", t=110.0, ok=True, size=2, cards=["00", "01"], sets=[], n_sets=0)
-        log.emit("result", t=120.0, ok=False, size=3, cards=["00", "11", "22"], sets=[["00", "11", "22"]], n_sets=1)
+        log.emit("result", t=110.0, ok=True, score=2, size=2, cards=["00", "01"], sets=[], n_violations=0)
+        log.emit("result", t=120.0, ok=False, score=0, size=3, cards=["00", "11", "22"], sets=[["00", "11", "22"]], n_violations=1)
     frames = board_frames(load_run(tmp_path))
     assert [(f["t"], len(f["cards"]), len(f["sets"]), f["ok"]) for f in frames] == \
         [(0.0, 0, 0, True), (10.0, 2, 0, True), (20.0, 3, 1, False)]

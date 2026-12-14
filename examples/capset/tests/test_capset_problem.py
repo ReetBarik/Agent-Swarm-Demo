@@ -1,10 +1,10 @@
-"""Verification of the cap-set problem code (agent_swarm.problems.capset). No agents, no GPU.
+"""Verification of the cap-set problem code (capset_problem). No agents, no GPU.
 
 The code under test finds Sets with the "values add up to 0 mod 3" form. These tests check it
 against independent formulations: the literal card-game rule, brute force over all triples,
 and an exact integer-programming solver for the known maximum pile sizes.
 
-Run:  python -m pytest tests/test_capset.py -q
+Run:  python -m pytest examples/capset/tests/test_capset_problem.py -q
 """
 
 import itertools
@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from scipy.optimize import LinearConstraint, milp
 
-from agent_swarm.problems.capset import (
+from capset_problem import (
     CapSetProblem,
     SlicedCapSetProblem,
     all_cards,

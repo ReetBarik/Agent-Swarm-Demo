@@ -1,7 +1,7 @@
 """SYNTHETIC runs, to test the event log and charts before any real agents exist.
 
 The "agents" here are plain code (random greedy pile building) and the timings are made up.
-The evaluations ARE real (they come from ``agent_swarm.problems.capset``), but nothing here
+The evaluations ARE real (they come from ``capset_problem``), but nothing here
 says anything about how LLM agents behave. Every run is marked ``synthetic`` in ``run.json``
 and the charts say so on their face.
 
@@ -13,7 +13,7 @@ Two stand-in arms on Version B (deck split into 3**k slices, one agent per slice
                         at the start of the round, so new clashes can appear.
 ``sequential_sharing``  Agents go one after another and see everything chosen before them.
 
-    python -m agent_swarm.synthetic OUT_DIR [--n 4 --k 2 --seeds 5]
+    python examples/capset/capset_synthetic.py OUT_DIR [--n 4 --k 2 --seeds 5]
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ import argparse
 import random
 from pathlib import Path
 
-from agent_swarm.eventlog import EventLog, evaluation_payload, write_run_meta
-from agent_swarm.problems.capset import SlicedCapSetProblem, card_to_str, completes_set
+from agent_swarm.eventlog import EventLog, write_run_meta
+from capset_problem import SlicedCapSetProblem, card_to_str, completes_set, result_payload
 
 ARMS = ("stitch_then_repair", "sequential_sharing")
 
@@ -54,7 +54,7 @@ def simulate_run(run_dir, arm: str, n: int, k: int, seed: int, target: int, max_
 
     def agent_pile(sid, pile, t_end, t_start):
         agents[sid].emit("llm_call", f"agent-{sid}", t=t_end, t_start=t_start, t_end=t_end)
-        agents[sid].emit("pile", f"agent-{sid}", t=t_end, slice=sid, cards=[card_to_str(c) for c in pile])
+        agents[sid].emit("contribution", f"agent-{sid}", t=t_end, slice=sid, cards=[card_to_str(c) for c in pile])
 
     piles: dict[str, list] = {}
     if arm == "sequential_sharing":
@@ -64,7 +64,7 @@ def simulate_run(run_dir, arm: str, n: int, k: int, seed: int, target: int, max_
             t += rng.uniform(4, 12)
             piles[sid] = _build(problem, rng, sid, earlier)
             agent_pile(sid, piles[sid], t, start)
-            orch.emit("result", t=t, **evaluation_payload(problem.evaluate(piles)))
+            orch.emit("result", t=t, **result_payload(problem.evaluate(piles)))
     elif arm == "stitch_then_repair":
         t_round = t
         finish = {}
@@ -75,7 +75,7 @@ def simulate_run(run_dir, arm: str, n: int, k: int, seed: int, target: int, max_
         t = max(finish.values())
         for round_no in range(max_rounds):
             result = problem.evaluate(piles)
-            orch.emit("result", t=t, **evaluation_payload(result))
+            orch.emit("result", t=t, **result_payload(result))
             if result.ok:
                 break
             drop = {}                                    # one card per Set, from the last slice involved

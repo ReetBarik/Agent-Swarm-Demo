@@ -21,6 +21,9 @@ Version B  (``SlicedCapSetProblem``)
 
 Everything returned by the ``evaluate`` methods has a ``to_dict()`` so it can go straight
 into an event log.
+
+This file belongs to the cap-set demo, which plays the part of a scientist's own problem
+definition. The framework (``agent_swarm``) does not import it.
 """
 
 from __future__ import annotations
@@ -307,3 +310,13 @@ class SlicedCapSetProblem:
         """
         combined = [c for pile in all_piles.values() for c in pile]
         return blocked_cards(self._slices[slice_id], combined)
+
+
+# ----------------------------------------------------------------------------- event logging
+
+def result_payload(evaluation: Any) -> dict:
+    """The ``data`` of a ``result`` event: what the framework's chart reads (``ok``, ``score``,
+    ``n_violations``) plus this problem's own detail (cards, Sets)."""
+    payload = evaluation.to_dict()
+    payload["n_violations"] = len(payload["sets"])
+    return payload

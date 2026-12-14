@@ -1,6 +1,6 @@
 """Board view: replay the card deck of one or more runs on a shared clock, as one web page.
 
-    python -m agent_swarm.board RUN_DIR [RUN_DIR ...] --out board.html [--fragment]
+    python examples/capset/capset_board.py RUN_DIR [RUN_DIR ...] --out board.html [--fragment]
 
 Each run gets a board: the whole deck as a grid, the cards in the current pile filled in, and
 any card that is part of a Set ringed in red with a cross. A slider and play button move all
@@ -8,11 +8,11 @@ boards through time together, so two approaches can be watched side by side.
 
 All the thinking is done here, in Python, when the page is built: the grid layout, the pile at
 each moment, and the Sets in it. The page only draws what it is given. (Tested in
-``tests/test_board.py``. The page's own script cannot be run in the test environment, so it
+``tests/test_capset_board.py``. The page's own script cannot be run in the test environment, so it
 is kept small and only checked for balanced brackets.)
 
 Where the frames come from
-    * Runs with ``pile`` events that name a slice (Version B): the pile at any moment is the
+    * Runs with ``contribution`` events that name a slice (Version B): the pile at any moment is the
       latest pile of every slice, put together. Sets are found in that combined pile.
     * Otherwise: the cards in each ``result`` event (the official check).
 """
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from agent_swarm.eventlog import Run, find_runs, load_run
-from agent_swarm.problems.capset import all_cards, card_from_str, card_to_str, find_sets
+from capset_problem import all_cards, card_from_str, card_to_str, find_sets
 from agent_swarm.report import progress_curve, time_to_target
 
 MAX_FRAMES = 1500
@@ -94,11 +94,11 @@ def board_frames(run: Run) -> list[dict]:
     n = int(run.meta["n"])
     t0 = run.t0
     frames = [{"t": 0.0, "cards": [], "sets": [], "ok": True, "changed": None, "msg": "start"}]
-    pile_events = [e for e in run.events if e["type"] == "pile" and "slice" in e["data"]]
+    pile_events = [e for e in run.events if e["type"] == "contribution" and "slice" in e["data"]]
     if run.meta.get("k") and pile_events:
         piles: dict[str, list[int]] = {}
         for e in run.events:
-            if e["type"] != "pile" or "slice" not in e["data"]:
+            if e["type"] != "contribution" or "slice" not in e["data"]:
                 continue
             sid = str(e["data"]["slice"])
             piles[sid] = sorted(_index(c) for c in e["data"]["cards"])

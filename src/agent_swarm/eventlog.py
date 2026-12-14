@@ -12,7 +12,7 @@ merges all the files into one list ordered by time.
 One line = one event::
 
     {"v": 1, "t": 1765700000.12, "writer": "agent-01", "seq": 7,
-     "type": "pile", "agent": "agent-01", "data": {...}}
+     "type": "contribution", "agent": "agent-01", "data": {...}}
 
 ``t`` is wall-clock seconds (``time.time()``; clocks on different nodes agree to well under a
 second, which is fine for charts). ``seq`` counts a writer's events and breaks ties.
@@ -21,10 +21,13 @@ Simulated runs pass their own ``t``.
 Event types (``data`` fields are suggestions; ``result`` is the one the progress chart reads):
 
     run_start, run_end    start and end of the run (``run_end`` data: ``reason``)
-    result                the official check of the *whole* candidate solution at this moment:
-                          the ``to_dict()`` of an evaluation plus ``n_sets``. The chart plots
-                          the best ``ok`` result so far.
-    pile                  one agent's own pile (data: ``slice``, ``cards``, ``evaluation``)
+    result                the official check of the *whole* candidate solution at this moment.
+                          The problem's own checker produces it. The framework's chart reads
+                          three fields and ignores the rest: ``ok`` (bool, the candidate is
+                          valid), ``score`` (number, higher is better, counted only if ``ok``)
+                          and, optionally, ``n_violations`` (how many constraints are broken).
+                          Anything else is the problem's own detail.
+    contribution          what one agent currently holds toward the shared solution (contents are the problem's own)
     message_sent          data: ``msg_id``, ``to``, ``channel``, ``bytes``
     message_received      data: ``msg_id``, ``sender``
     note                  an entry written to the shared markdown notes (data: ``file``, ``bytes``)
@@ -45,7 +48,7 @@ from typing import Any, Callable
 SCHEMA_VERSION = 1
 
 EVENT_TYPES = frozenset({
-    "run_start", "run_end", "result", "pile",
+    "run_start", "run_end", "result", "contribution",
     "message_sent", "message_received", "note", "llm_call", "agent_state",
 })
 
@@ -64,20 +67,14 @@ def _jsonable(obj: Any) -> Any:
 def write_run_meta(run_dir: str | Path, *, arm: str, **meta: Any) -> Path:
     """Write ``run.json``. ``arm`` names the approach being measured (it groups runs in charts).
 
-    Useful keys: problem, n, k, n_agents, seed, target, synthetic (True for simulated data).
+    Useful keys: problem, n_agents, seed, target (score that counts as success), synthetic
+    (True for simulated data). Anything else the problem wants to record can go in too.
     """
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / "run.json"
     path.write_text(json.dumps({"v": SCHEMA_VERSION, "arm": arm, **meta}, indent=2, default=_jsonable))
     return path
-
-
-def evaluation_payload(evaluation: Any) -> dict:
-    """The ``data`` of a ``result`` event, from an ``Evaluation`` or ``SlicedEvaluation``."""
-    payload = evaluation.to_dict()
-    payload["n_sets"] = len(payload["sets"])
-    return payload
 
 
 class EventLog:

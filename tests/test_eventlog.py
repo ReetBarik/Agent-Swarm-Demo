@@ -1,5 +1,6 @@
-"""Checks for the event log and the progress report (agent_swarm.eventlog / report / synthetic).
+"""Checks for the event log and the progress report (agent_swarm.eventlog / report).
 
+These tests know nothing about any particular problem: runs are built from plain numbers.
 No agents, no GPU. Run:  python -m pytest tests/test_eventlog.py -q
 """
 
@@ -10,23 +11,21 @@ import random
 import numpy as np
 import pytest
 
-from agent_swarm.eventlog import EventLog, evaluation_payload, find_runs, load_run, write_run_meta
-from agent_swarm.problems.capset import SlicedCapSetProblem, card_to_str
+from agent_swarm.eventlog import EventLog, find_runs, load_run, write_run_meta
 from agent_swarm.report import (
-    arm_stats, conflict_curve, group_by_arm, main as report_main, plot_progress, progress_curve,
+    Wording, arm_stats, conflict_curve, group_by_arm, main as report_main, plot_progress, progress_curve,
     time_to_target, time_to_target_table,
 )
-from agent_swarm.synthetic import ARMS, simulate_run
 
 
 def _make_run(tmp_path, name, arm, results, synthetic=False, end=None):
-    """A run whose ``result`` events are ``[(seconds, ok, size, n_sets), ...]`` after a start at t=1000."""
+    """A run whose ``result`` events are ``[(seconds, ok, score, n_violations), ...]`` after a start at t=1000."""
     d = tmp_path / name
     write_run_meta(d, arm=arm, synthetic=synthetic)
     with EventLog(d, "orchestrator") as log:
         log.emit("run_start", t=1000.0)
-        for t, ok, size, n_sets in results:
-            log.emit("result", t=1000.0 + t, ok=ok, size=size, n_sets=n_sets)
+        for t, ok, score, n_violations in results:
+            log.emit("result", t=1000.0 + t, ok=ok, score=score, n_violations=n_violations)
         if end is not None:
             log.emit("run_end", t=1000.0 + end, reason="finished")
     return load_run(d)
@@ -146,62 +145,52 @@ def test_table_counts_unreached_runs_as_slow(tmp_path):
     assert mixed_row.split()[:4] == ["mixed", "3", "1", ">100"]    # only 1 of 3 reached: median unknown
 
 
-# ------------------------------------------------------------- synthetic runs and the chart
+# ------------------------------------------------------------------ the chart and the command line
 
-@pytest.fixture(scope="module")
-def synthetic_root(tmp_path_factory):
-    root = tmp_path_factory.mktemp("synthetic")
-    for arm in ARMS:
-        for seed in range(4):
-            simulate_run(root / arm / f"seed{seed}", arm, n=4, k=2, seed=seed, target=16)
-    return root
-
-
-def test_logged_results_match_a_fresh_check_of_the_logged_piles(synthetic_root):
-    """The log must carry real data: re-checking each logged result reproduces what was logged."""
-    problem = SlicedCapSetProblem(4, 2)
-    checked = {}
-    for run in find_runs(synthetic_root):
-        assert run.meta["synthetic"] is True and run.bad_lines == 0
-        for e in run.events:
-            if e["type"] != "result":
-                continue
-            d = e["data"]
-            fresh = problem.evaluate(d["piles"])
-            assert fresh.ok == d["ok"] and fresh.size == d["size"] and len(fresh.sets) == d["n_sets"]
-            assert d["sets"] == [[card_to_str(c) for c in line] for line in fresh.sets]
-            checked[run.arm] = checked.get(run.arm, 0) + 1
-    assert set(checked) == set(ARMS) and all(v >= 8 for v in checked.values())
+def _fake_arms(tmp_path, n_seeds=4):
+    """Two arms of made-up runs: 'fast' reaches score 10 around 15 s, 'slow' around 40 s."""
+    for arm, base in (("slow", 40), ("fast", 15)):
+        for seed in range(n_seeds):
+            reach = base + 2 * seed
+            _make_run(tmp_path, f"{arm}/seed{seed}", arm,
+                      [(reach / 3, False, 0, 6), (reach / 2, True, 4, 0), (reach, True, 10, 0), (reach + 20, True, 11, 0)],
+                      synthetic=True, end=reach + 25)
+    return tmp_path
 
 
-def test_synthetic_runs_have_expected_shape(synthetic_root):
-    for run in find_runs(synthetic_root):
-        types = {e["type"] for e in run.events}
-        assert {"run_start", "run_end", "result", "pile", "llm_call"} <= types
-        assert run.events[0]["type"] == "run_start" and run.events[-1]["type"] == "run_end"
-        writers = {e["writer"] for e in run.events}
-        assert "orchestrator" in writers and sum(w.startswith("agent-") for w in writers) == 9
-        if run.arm == "sequential_sharing":
-            assert all(e["data"]["ok"] for e in run.events if e["type"] == "result")    # always valid by construction
-            assert len([e for e in run.events if e["type"] == "result"]) == 9
-        # a run that says it is done really is done, or ran out of rounds
-        last = [e for e in run.events if e["type"] == "result"][-1]["data"]
-        assert last["ok"] or run.arm == "stitch_then_repair"
-
-
-def test_chart_and_cli_produce_an_image(synthetic_root, tmp_path, capsys):
+def test_chart_and_cli_produce_an_image(tmp_path, capsys):
+    root = _fake_arms(tmp_path / "runs")
     out = tmp_path / "progress.png"
-    assert report_main([str(synthetic_root), "--target", "16", "--out", str(out)]) == 0
-    assert out.exists() and out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and out.stat().st_size > 10_000
+    assert report_main([str(root), "--target", "10", "--out", str(out), "--arms", "fast,slow"]) == 0
+    assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and out.stat().st_size > 10_000
     text = capsys.readouterr().out
-    assert "stitch_then_repair" in text and "sequential_sharing" in text and "Time to reach" in text
+    assert "Time to reach a valid result scoring at least 10 (seconds)" in text
+    rows = {l.split()[0]: l.split() for l in text.splitlines() if l.startswith(("fast", "slow"))}
+    assert rows["fast"][1:3] == ["4", "4"] and float(rows["fast"][3]) < float(rows["slow"][3])
 
 
-def test_chart_limits_and_ordering(synthetic_root, tmp_path):
-    groups = group_by_arm(find_runs(synthetic_root), ["sequential_sharing", "stitch_then_repair"])
-    assert list(groups) == ["sequential_sharing", "stitch_then_repair"]
+def test_the_words_on_the_chart_are_the_callers(tmp_path, capsys):
+    root = _fake_arms(tmp_path / "runs")
+    out = tmp_path / "progress.png"
+    assert report_main([str(root), "--target", "10", "--out", str(out), "--unit", " widgets",
+                        "--score-label", "best widgets so far", "--violations-label", "broken rules"]) == 0
+    assert "at least 10 widgets (seconds)" in capsys.readouterr().out
+    assert "pile" not in Wording.score and "card" not in Wording.score          # neutral by default
+    groups = group_by_arm(find_runs(root))
+    plot_progress(groups, 10, tmp_path / "w.png", words=Wording(score="x", violations="y", unit=" u"))
+
+
+def test_chart_limits_and_ordering(tmp_path):
+    groups = group_by_arm(find_runs(_fake_arms(tmp_path / "runs")), ["slow", "fast"])
+    assert list(groups) == ["slow", "fast"]
     with pytest.raises(SystemExit):
-        group_by_arm(find_runs(synthetic_root), ["no_such_arm"])
-    too_many = {f"arm{i}": groups["stitch_then_repair"] for i in range(5)}
+        group_by_arm(find_runs(tmp_path / "runs"), ["no_such_arm"])
+    too_many = {f"arm{i}": groups["fast"] for i in range(5)}
     with pytest.raises(ValueError):
-        plot_progress(too_many, 16, tmp_path / "x.png")
+        plot_progress(too_many, 10, tmp_path / "x.png")
+
+
+def test_non_integer_scores_work(tmp_path):
+    runs = [_make_run(tmp_path, f"r{i}", "A", [(5, True, 0.5, 0), (9, True, 2.75, 0)], end=20) for i in range(3)]
+    assert progress_curve(runs[0]) == [(5.0, 0.5), (9.0, 2.75)] and time_to_target(runs[0], 2.5) == 9.0
+    plot_progress({"A": runs}, 2.5, tmp_path / "f.png")
