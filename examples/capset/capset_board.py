@@ -35,6 +35,14 @@ MAX_FRAMES = 1500
 
 # ---------------------------------------------------------------------------------- layout
 
+
+def _setting(run, key):
+    """A run setting: a top-level run.json key, else the swarm's params (where the runner records them)."""
+    if key in run.meta:
+        return run.meta[key]
+    return (run.meta.get("params") or {}).get(key)
+
+
 def _base3(values: Sequence[int]) -> int:
     out = 0
     for v in values:
@@ -91,11 +99,11 @@ def board_frames(run: Run) -> list[dict]:
     Frame: ``t`` seconds since start, ``cards`` (card numbers in the pile), ``sets`` (triples of
     card numbers), ``ok`` (no Sets), ``changed`` (slice that just acted, or None), ``msg``.
     """
-    n = int(run.meta["n"])
+    n = int(_setting(run, "n"))
     t0 = run.t0
     frames = [{"t": 0.0, "cards": [], "sets": [], "ok": True, "changed": None, "msg": "start"}]
     pile_events = [e for e in run.events if e["type"] == "contribution" and "slice" in e["data"]]
-    if run.meta.get("k") and pile_events:
+    if _setting(run, "k") and pile_events:
         piles: dict[str, list[int]] = {}
         for e in run.events:
             if e["type"] != "contribution" or "slice" not in e["data"]:
@@ -146,7 +154,7 @@ def frame_at(frames: Sequence[dict], t: float) -> dict:
 
 def board_data(run: Run, label: str | None = None, target: int | None = None,
                max_frames: int = MAX_FRAMES) -> dict:
-    target = target if target is not None else run.meta.get("target")
+    target = target if target is not None else _setting(run, "target")
     frames = _thin(board_frames(run), max_frames)
     ttt = time_to_target(run, int(target)) if target else None
     meta_bits = [f"{run.meta.get('n_agents')} agents" if run.meta.get("n_agents") else None,
@@ -168,7 +176,7 @@ def page_data(runs: Sequence[Run], labels: Sequence[str] | None = None, target: 
               max_frames: int = MAX_FRAMES) -> dict:
     if not runs:
         raise ValueError("need at least one run")
-    ns = {(int(r.meta["n"]), int(r.meta.get("k") or 0)) for r in runs}
+    ns = {(int(_setting(r, "n")), int(_setting(r, "k") or 0)) for r in runs}
     if len(ns) != 1:
         raise ValueError(f"all runs must use the same deck (n, k); got {sorted(ns)}")
     n, k = next(iter(ns))

@@ -16,12 +16,13 @@
 # STATUS: written from the settings of Ensemble Launcher's start_vllm_server.sh. Not yet run
 # on a compute node.
 
-set -u
 if [ $# -ne 5 ]; then sed -n '2,16p' "$0"; exit 2; fi
 MODEL=$1; N=$2; TP=$3; BASE_PORT=$4; OUT=$5
 mkdir -p "$OUT"; : > "$OUT/servers.pids"; : > "$OUT/urls.txt"
 
-module load frameworks >/dev/null 2>&1
+# modules first: Lmod's own init script fails under `set -u`
+module load frameworks > /dev/null || { echo "module load frameworks failed" >&2; exit 1; }
+set -u
 [ -f /tmp/_env/bin/activate ] && source /tmp/_env/bin/activate
 export HF_HOME=${HF_HOME:-/tmp/hf_home}
 export VLLM_CACHE_ROOT=${VLLM_CACHE_ROOT:-/tmp/hf_home/hub/.vllm_cache}

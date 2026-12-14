@@ -102,6 +102,13 @@ mpiexec -np "${NODES}" -ppn 1 --cpu-bind numa "${RUN_DIR}/bcast" --no-root-write
   "$VLLM_CACHE_ROOT" /tmp/hf_home/hub
 fi
 
+# STAGE_ONLY=1: stop after copying the environment, weights and cache to the nodes
+# (used when something other than the EL examples will run on them).
+if [[ "${STAGE_ONLY:-0}" == "1" ]]; then
+    echo "STAGE_ONLY=1: staging done"
+    exit 0
+fi
+
 # Other env variables
 export TMPDIR=/tmp
 export OPENBLAS_NUM_THREADS=1
