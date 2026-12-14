@@ -312,6 +312,32 @@ class SlicedCapSetProblem:
         return blocked_cards(self._slices[slice_id], combined)
 
 
+class PartitionedCapSetProblem(SlicedCapSetProblem):
+    """Like SlicedCapSetProblem, but the deck is dealt into ``parts`` groups of near-equal size
+    (card number modulo ``parts``), so the worker count can be any number, e.g. a power of 2.
+
+    Group ids are zero-padded numbers ('000', '001', ...). Sets can span groups, as with slices.
+    """
+
+    def __init__(self, n: int, parts: int):
+        if not 2 <= parts <= 3 ** n:
+            raise ValueError("need 2 <= parts <= 3**n")
+        self.n = n
+        self.k = None
+        self.parts = parts
+        self.deck = all_cards(n)
+        self.slice_ids = [f"{i:03d}" for i in range(parts)]
+        self._slices = {sid: [] for sid in self.slice_ids}
+        for card in self.deck:
+            self._slices[self.slice_of(card)].append(card)
+
+    def slice_of(self, card: Card) -> str:
+        number = 0
+        for v in card:
+            number = number * 3 + v
+        return f"{number % self.parts:03d}"
+
+
 # ----------------------------------------------------------------------------- event logging
 
 def result_payload(evaluation: Any) -> dict:
