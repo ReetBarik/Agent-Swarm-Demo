@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+logs/
+script_logs/
+ckpt_*/
+.actor_ckpt_*
+*.log
