@@ -18,7 +18,7 @@ and tested without agents.
 | `aurora/submit.sh` | `qsub` wrapper with 8b / 70b presets (`--dry-run` prints the command) |
 | `aurora/tools/` | `bcast.c` (parallel-FS -> node-local copy), vLLM model-info cache builder |
 | `examples/el/` | `batched_inference.py`, `request_driven.py` (ported from GettingStarted) |
-| `src/agent_swarm/` | the package: `testing.py` (CPU test double), `problems/capset.py` (cap-set problem, versions A and B, no agents), `eventlog.py` (run log: one file per writer, merged on read), `report.py` (progress chart + table from logs; `python -m agent_swarm.report ROOT --target N`), `synthetic.py` (SYNTHETIC runs from plain code, only to test the chart) |
+| `src/agent_swarm/` | the package: `testing.py` (CPU test double), `problems/capset.py` (cap-set problem, versions A and B, no agents), `eventlog.py` (run log: one file per writer, merged on read), `report.py` (progress chart + table from logs; `python -m agent_swarm.report ROOT --target N`), `board.py` (replay page: the deck as a grid, runs side by side on one clock; `python -m agent_swarm.board RUN_DIR... --out board.html`), `synthetic.py` (SYNTHETIC runs from plain code, only to test the chart) |
 | `tests/` | login-node checks that need no GPU |
 | `upstream/` | untouched reference copies; see `PROVENANCE.md` |
 
