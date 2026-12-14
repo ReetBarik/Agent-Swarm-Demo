@@ -4,9 +4,11 @@ Coordinating swarms of LLM agents on Aurora, built on
 [Ensemble Launcher](https://github.com/argonne-lcf/ensemble_launcher) (EL).
 
 **Status:** step 1, reproducing the batched and request-driven vLLM inference examples from
-ALCF's GettingStarted repo on a pinned EL. Agent communication comes after that. The
-Aurora scripts have **not yet been run on compute nodes**; only the login-node checks
-below have been done.
+ALCF's GettingStarted repo on a pinned EL. Verified on 2 Aurora nodes (2026-12-14): the
+request-driven example ran with Llama-3.1-8B (24 engines, 768/768 requests) and Llama-3.3-70B
+(TP=4, 4 engines, 128/128 requests). The batched example has not been run. Agent communication
+comes after that; the first benchmark problem (cap sets, `src/agent_swarm/problems/`) is written
+and tested without agents.
 
 ## Layout
 
@@ -16,7 +18,7 @@ below have been done.
 | `aurora/submit.sh` | `qsub` wrapper with 8b / 70b presets (`--dry-run` prints the command) |
 | `aurora/tools/` | `bcast.c` (parallel-FS -> node-local copy), vLLM model-info cache builder |
 | `examples/el/` | `batched_inference.py`, `request_driven.py` (ported from GettingStarted) |
-| `src/agent_swarm/` | the package (currently just a CPU test double) |
+| `src/agent_swarm/` | the package: `testing.py` (CPU test double), `problems/capset.py` (cap-set problem, versions A and B, no agents) |
 | `tests/` | login-node checks that need no GPU |
 | `upstream/` | untouched reference copies; see `PROVENANCE.md` |
 
