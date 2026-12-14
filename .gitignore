@@ -10,3 +10,9 @@ script_logs/
 ckpt_*/
 .actor_ckpt_*
 *.log
+
+# scratch experiments: nothing here is committed. Runs worth showing are copied deliberately
+# (and named) into a tracked folder later.
+_run_*/
+*.out
+*.pids

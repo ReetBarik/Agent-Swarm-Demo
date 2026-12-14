@@ -27,7 +27,7 @@ written the way a scientist would write it. The framework never imports it.
 | `aurora/tools/` | `bcast.c` (parallel-FS -> node-local copy), vLLM model-info cache builder |
 | `examples/el/` | `batched_inference.py`, `request_driven.py` (ported from GettingStarted) |
 | `src/agent_swarm/` | the infrastructure package: `swarm.py` (launch bundle: manifest and validation), `runner.py` (starts agents, enforces budgets, logs; `python -m agent_swarm.runner BUNDLE RUN_DIR`), `context.py` (what an agent's code gets: `ctx`), `model.py` (model client), `eventlog.py` (run log: one file per writer, merged on read), `report.py` (progress chart and table from any run's logs; `python -m agent_swarm.report ROOT --target N`), `testing.py` (CPU test double) |
-| `aurora/serve_vllm.sh`, `aurora/stop_servers.sh` | start and stop model servers on a compute node (not yet run on a node) |
+| `aurora/serve_vllm.sh`, `aurora/stop_servers.sh` | start and stop model servers on a compute node (verified: 12 per node, 8B, one tile each; staggered start with restarts; see the header of `serve_vllm.sh`) |
 | `examples/capset/` | the cap-set demo, as a scientist's own problem: `capset_problem.py` (the card game, versions A and B), `bundles/markdown_notes/` (the baseline: agents share only a folder of notes), `capset_synthetic.py` (made-up runs to test the tools), `capset_board.py` (replay page; `python examples/capset/capset_board.py RUN_DIR... --out board.html`), `tests/` |
 | `tests/` | login-node checks of the infrastructure that need no GPU |
 | `upstream/` | untouched reference copies; see `PROVENANCE.md` |
@@ -45,6 +45,7 @@ What the agents do, and the loop they run, is entirely the bundle's. A working e
 python -m agent_swarm.runner BUNDLE --check                        # validate only, no compute
 python -m agent_swarm.runner BUNDLE RUN_DIR --fake                 # dry run with the bundle's stand-in model
 python -m agent_swarm.runner BUNDLE RUN_DIR --base-url http://NODE:8000/v1   # real run (several URLs allowed)
+python -m agent_swarm.runner BUNDLE RUN_DIR --fake --set k=3 --arm "27 workers"  # settings for the bundle's make_swarm(**settings); no copied bundles
 ```
 
 Tests: `PYTHONPATH=src python -m pytest tests examples/capset/tests` (the cap-set exact-solver

@@ -9,6 +9,9 @@ A bundle is a folder::
       worker.md       optional role prompts, read as ``ctx.prompt``
       ...             anything else the agents need (their problem checker, tools, data)
 
+A bundle may also define ``make_swarm(**settings)``: the same ``Swarm``, built from the scientist's
+own knobs, so one bundle serves many runs (``--set key=value`` on the command line).
+
 ``swarm.py`` holds only what the infrastructure must know to start and limit the run. Everything
 about what agents do is in the scientist's own files. ``validate`` checks the whole bundle
 before any compute is spent and reports every problem at once.
@@ -21,6 +24,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import importlib.util
+import inspect
 import json
 import re
 from dataclasses import dataclass, field
@@ -181,8 +185,13 @@ def validate(swarm: Swarm, root: Path) -> list[str]:
     return errors
 
 
-def load_bundle(path: str | Path) -> Bundle:
-    """Read ``swarm.py`` from the folder and check the whole bundle. Raises ``BundleError``."""
+def load_bundle(path: str | Path, settings: dict[str, Any] | None = None) -> Bundle:
+    """Read ``swarm.py`` from the folder and check the whole bundle. Raises ``BundleError``.
+
+    ``settings`` (from the command line, ``--set key=value``) are given to the bundle's own
+    ``make_swarm(**settings)``; the framework does not know what they mean. Without settings the
+    bundle's ``SWARM`` is used as written.
+    """
     root = Path(path).resolve()
     manifest = root / "swarm.py"
     if not manifest.is_file():
@@ -193,9 +202,21 @@ def load_bundle(path: str | Path) -> Bundle:
         spec.loader.exec_module(module)
     except Exception as exc:                      # the scientist's own file failed: say where
         raise BundleError(f"swarm.py could not be read: {type(exc).__name__}: {exc}") from exc
-    swarm = getattr(module, "SWARM", None)
+    if settings:
+        factory = getattr(module, "make_swarm", None)
+        if not callable(factory):
+            raise BundleError("settings were given, but swarm.py defines no make_swarm(**settings)")
+        try:
+            swarm = factory(**settings)
+        except TypeError as exc:                  # most likely a setting name the factory does not take
+            raise BundleError(f"make_swarm does not accept these settings {sorted(settings)}: {exc}; "
+                              f"it takes: {inspect.signature(factory)}") from exc
+        except Exception as exc:
+            raise BundleError(f"make_swarm failed: {type(exc).__name__}: {exc}") from exc
+    else:
+        swarm = getattr(module, "SWARM", None)
     if not isinstance(swarm, Swarm):
-        raise BundleError("swarm.py must define SWARM = Swarm(...)")
+        raise BundleError("swarm.py must define SWARM = Swarm(...)" + (" and make_swarm must return a Swarm" if settings else ""))
     errors = validate(swarm, root)
     if errors:
         raise BundleError("the bundle has problems:\n  - " + "\n  - ".join(errors))

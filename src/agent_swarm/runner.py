@@ -1,8 +1,11 @@
 """Start a bundle's agents, enforce its limits, and log the run.
 
     python -m agent_swarm.runner BUNDLE_DIR RUN_DIR [--base-url URL | --fake] [--check]
+                                 [--set KEY=VALUE]... [--arm NAME]
 
 ``--check`` only validates the bundle (no processes started, no compute spent).
+``--set KEY=VALUE`` (repeatable) builds the swarm with the bundle's own ``make_swarm(**settings)``, so one
+bundle serves a whole sweep; the settings are recorded in ``run.json``. ``--arm`` names the run's arm.
 ``--fake`` uses the bundle's stand-in model (``ModelSpec.fake``) instead of a server: a dry run.
 
 This runner starts every agent as a process on the machine it runs on. Spreading agents over
@@ -20,6 +23,7 @@ How a run ends (``reason`` in the ``run_end`` event):
 from __future__ import annotations
 
 import argparse
+import json
 import importlib.util
 import multiprocessing as mp
 import sys
@@ -82,9 +86,10 @@ def _read(root: Path, rel: str | None) -> str | None:
 
 
 def _agent_main(bundle_dir: str, role_name: str, index: int, run_dir: str, limits: Limits,
-                base_url: str | None, use_fake: bool, agent_no: int = 0) -> None:
+                base_url: str | None, use_fake: bool, agent_no: int = 0,
+                settings: dict[str, Any] | None = None) -> None:
     """Body of one agent process."""
-    bundle = load_bundle(bundle_dir)
+    bundle = load_bundle(bundle_dir, settings)
     role = next(r for r in bundle.swarm.roles if r.name == role_name)
     name = f"{role.name}-{index:02d}"
     sys.path.insert(0, str(bundle.dir))                # the agent's code may import its sibling files
@@ -113,18 +118,20 @@ def _agent_main(bundle_dir: str, role_name: str, index: int, run_dir: str, limit
 
 def run_bundle(bundle_dir: str | Path, run_dir: str | Path, *, base_url: str | None = None,
                use_fake: bool = False, extra_meta: dict[str, Any] | None = None,
+               settings: dict[str, Any] | None = None, arm: str | None = None,
                grace: float = 10.0, poll: float = 0.2) -> RunSummary:
     """Run a bundle to the end. Raises ``BundleError`` before starting anything if it is unusable."""
-    bundle = load_bundle(bundle_dir)
+    bundle = load_bundle(bundle_dir, settings)
     make_client(bundle, base_url, use_fake)            # fail now, not inside every agent
     swarm = bundle.swarm
     run_dir = Path(run_dir)
     if (run_dir / "run.json").exists():
         raise BundleError(f"{run_dir} already holds a run; choose a new folder")
     agents = bundle.agents()
-    meta = {"arm": swarm.name, "n_agents": len(agents), "roles": {r.name: r.count for r in swarm.roles},
+    meta = {"arm": arm or swarm.name, "n_agents": len(agents), "roles": {r.name: r.count for r in swarm.roles},
             "params": swarm.params, "model": swarm.model.name, "budget": asdict(swarm.budget),
-            "bundle_sha256": bundle_hash(bundle.dir), "fake_model": use_fake, "synthetic": False}
+            "bundle_sha256": bundle_hash(bundle.dir), "settings": settings or {}, "fake_model": use_fake,
+            "synthetic": False}
     meta.update(extra_meta or {})
     write_run_meta(run_dir, **meta)
     (run_dir / "shared").mkdir(exist_ok=True)
@@ -136,7 +143,7 @@ def run_bundle(bundle_dir: str | Path, run_dir: str | Path, *, base_url: str | N
     runner_log = EventLog(run_dir, "runner")
     runner_log.emit("run_start", arm=swarm.name, n_agents=len(agents))
     procs = [mpc.Process(target=_agent_main, name=name,
-                         args=(str(bundle.dir), role.name, i, str(run_dir), limits, base_url, use_fake, n))
+                         args=(str(bundle.dir), role.name, i, str(run_dir), limits, base_url, use_fake, n, settings))
              for n, (role, i, name) in enumerate(agents)]
     for p in procs:
         p.start()
@@ -181,6 +188,20 @@ def run_bundle(bundle_dir: str | Path, run_dir: str | Path, *, base_url: str | N
     return RunSummary(run_dir, reason, len(agents), len(failed), int(limits.calls.value), int(limits.tokens.value))
 
 
+def parse_settings(items: Sequence[str]) -> dict[str, Any]:
+    """``["k=3", "name=abc"]`` -> ``{"k": 3, "name": "abc"}``. Raises ``BundleError`` on a malformed item."""
+    out: dict[str, Any] = {}
+    for item in items:
+        key, eq, raw = item.partition("=")
+        if not eq or not key.isidentifier():
+            raise BundleError(f"--set wants KEY=VALUE with KEY a plain name, got {item!r}")
+        try:
+            out[key] = json.loads(raw)
+        except ValueError:
+            out[key] = raw
+    return out
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("bundle")
@@ -188,9 +209,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--base-url", help="model server address, e.g. http://nodename:8000/v1 (several, comma-separated: agents are spread over them)")
     p.add_argument("--fake", action="store_true", help="use the bundle's stand-in model (dry run)")
     p.add_argument("--check", action="store_true", help="only validate the bundle")
+    p.add_argument("--set", dest="settings", action="append", default=[], metavar="KEY=VALUE",
+                   help="a setting for the bundle's make_swarm(**settings), repeatable; VALUE is JSON "
+                        "when it parses (3, 0.5, true, \"text\"), else plain text")
+    p.add_argument("--arm", help="name this run's arm in run.json (default: the swarm's name); charts group runs by it")
     args = p.parse_args(argv)
     try:
-        bundle = load_bundle(args.bundle)
+        settings = parse_settings(args.settings)
+        bundle = load_bundle(args.bundle, settings)
         if args.check:
             n = len(bundle.agents())
             print(f"bundle ok: {bundle.swarm.name!r}, {n} agent(s) in {len(bundle.swarm.roles)} role(s), "
@@ -198,7 +224,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if not args.run_dir:
             p.error("run_dir is required unless --check is given")
-        summary = run_bundle(args.bundle, args.run_dir, base_url=args.base_url, use_fake=args.fake)
+        summary = run_bundle(args.bundle, args.run_dir, base_url=args.base_url, use_fake=args.fake,
+                             settings=settings, arm=args.arm)
     except BundleError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

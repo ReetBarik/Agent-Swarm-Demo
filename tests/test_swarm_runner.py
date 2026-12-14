@@ -15,7 +15,7 @@ import pytest
 
 from agent_swarm.eventlog import load_run
 from agent_swarm.model import ModelError, OpenAICompatClient, as_messages
-from agent_swarm.runner import main as runner_main, pick_url, run_bundle
+from agent_swarm.runner import main as runner_main, parse_settings, pick_url, run_bundle
 from agent_swarm.swarm import Budget, Bundle, BundleError, ModelSpec, Role, Swarm, bundle_hash, load_bundle, validate
 
 AGENTS = '''
@@ -311,3 +311,51 @@ def test_agents_are_spread_over_several_model_servers():
     urls = "http://a:8000/v1, http://b:8001/v1,http://c:8002/v1"
     assert [pick_url(urls, i) for i in range(7)] == ["http://a:8000/v1", "http://b:8001/v1", "http://c:8002/v1"] * 2 + ["http://a:8000/v1"]
     assert pick_url("http://only:1/v1", 5) == "http://only:1/v1"
+
+
+# --------------------------------------------------------------------------- settings from the command line
+
+def make_parameterized_bundle(root: Path) -> Path:
+    make_bundle(root, 'Role("worker", "agents.py:worker", count=2)')
+    with open(root / "swarm.py", "a") as fh:
+        fh.write(textwrap.dedent('''
+            def make_swarm(workers=2, k=2):
+                return Swarm(name="test_swarm", model=ModelSpec(name="m", fake="fake.py:reply"),
+                             roles=[Role("worker", "agents.py:worker", count=workers)],
+                             budget=Budget(max_seconds=30), task="task.md", params={"k": k})
+        '''))
+    return root
+
+
+def test_settings_are_parsed_as_json_else_text():
+    assert parse_settings(["k=3", "x=0.5", "ok=true", "name=abc", "s=\"7\""]) == {"k": 3, "x": 0.5, "ok": True, "name": "abc", "s": "7"}
+    for bad in ["k", "=3", "a b=1"]:
+        with pytest.raises(BundleError, match="KEY=VALUE"):
+            parse_settings([bad])
+
+
+def test_settings_build_the_swarm_without_copying_the_bundle(tmp_path):
+    b = make_parameterized_bundle(tmp_path / "b")
+    assert len(load_bundle(b).agents()) == 2                               # no settings: SWARM as written
+    assert len(load_bundle(b, {"workers": 5}).agents()) == 5
+    assert load_bundle(b, {"k": 9}).swarm.params == {"k": 9}
+
+
+def test_settings_that_cannot_be_used_are_reported(tmp_path):
+    b = make_parameterized_bundle(tmp_path / "b")
+    with pytest.raises(BundleError, match="does not accept.*workers.*bogus|does not accept.*bogus"):
+        load_bundle(b, {"bogus": 1})
+    plain = make_bundle(tmp_path / "plain", 'Role("worker", "agents.py:worker")')
+    with pytest.raises(BundleError, match="no make_swarm"):
+        load_bundle(plain, {"k": 1})
+
+
+def test_a_run_with_settings_records_them_and_every_agent_uses_them(tmp_path):
+    b = make_parameterized_bundle(tmp_path / "b")
+    assert runner_main([str(b), str(tmp_path / "run"), "--fake", "--set", "workers=4", "--set", "k=2", "--arm", "four"]) == 0
+    run = load_run(tmp_path / "run")
+    assert run.meta["arm"] == "four" and run.meta["n_agents"] == 4 and run.meta["settings"] == {"workers": 4, "k": 2}
+    assert sorted(states(tmp_path / "run")) == [f"worker-0{i}" for i in range(4)]
+    assert all(st["state"] == "done" for st in states(tmp_path / "run").values())
+    assert runner_main([str(b), str(tmp_path / "run2"), "--fake", "--set", "bogus=1"]) == 2   # a bad setting stops before any process starts
+    assert not (tmp_path / "run2").exists()

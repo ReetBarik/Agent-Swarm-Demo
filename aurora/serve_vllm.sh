@@ -13,8 +13,9 @@
 #   python -m agent_swarm.runner BUNDLE RUN_DIR --base-url "$(cat OUT_DIR/urls.txt)"
 # Stop them with: aurora/stop_servers.sh OUT_DIR
 #
-# STATUS: written from the settings of Ensemble Launcher's start_vllm_server.sh. Not yet run
-# on a compute node.
+# STATUS: written from the settings of Ensemble Launcher's start_vllm_server.sh. Verified on compute
+# nodes with 4 servers per node; many at once needed the staggered start and restarts added below.
+# Env: STAGGER (s between launches, default 3), START_RETRIES (default 3), SERVE_TIMEOUT (default 900).
 
 if [ $# -ne 5 ]; then sed -n '2,16p' "$0"; exit 2; fi
 MODEL=$1; N=$2; TP=$3; BASE_PORT=$4; OUT=$5
@@ -32,25 +33,55 @@ export CCL_PROCESS_LAUNCHER=None OCL_ICD_FILENAMES="libintelocl.so" FI_MR_CACHE_
 unset ONEAPI_DEVICE_SELECTOR
 HOST=$(hostname)
 
-for i in $(seq 0 $((N - 1))); do
+# Starting many servers at the same instant makes some of them die during start-up (12 at once on
+# one node: about half failed with "Engine core initialization failed", cause not found). So we start
+# them a few seconds apart and restart any that die, up to START_RETRIES times each.
+STAGGER=${STAGGER:-3}            # seconds between launches
+START_RETRIES=${START_RETRIES:-3}
+
+launch() {   # launch server i (attempt number $2)
+    local i=$1 first mask port extra=()
     first=$((i * TP)); mask=$(seq -s, $first $((first + TP - 1)))
     port=$((BASE_PORT + i))
-    extra=()
     [ "$TP" -gt 1 ] && extra=(--tensor-parallel-size "$TP" --distributed-executor-backend mp)
+    [ -f "$OUT/vllm-$i.log" ] && mv "$OUT/vllm-$i.log" "$OUT/vllm-$i.failed-$(($2 - 1)).log"
     ZE_AFFINITY_MASK=$mask setsid nohup vllm serve "$MODEL" --host "$HOST" --port "$port" \
         --max-model-len 8192 --gpu-memory-utilization 0.90 --enforce-eager --dtype bfloat16 \
         "${extra[@]}" > "$OUT/vllm-$i.log" 2>&1 < /dev/null &
     echo $! >> "$OUT/servers.pids"
-    echo "http://$HOST:$port/v1" >> "$OUT/urls.txt"
+}
+alive() {    # is a server process for server i running? (independent of how it was started)
+    pgrep -f -- "vllm serve .*--port $((BASE_PORT + $1)) " > /dev/null
+}
+
+attempts=(); done_=()
+for i in $(seq 0 $((N - 1))); do
+    attempts[$i]=1; done_[$i]=0
+    launch "$i" 1
+    echo "http://$HOST:$((BASE_PORT + i))/v1" >> "$OUT/urls.txt"
+    sleep "$STAGGER"
 done
 
-# wait until every server answers (model loading takes a while), or give up
+# wait until every server answers (model loading takes a while); restart the ones that died; give up at the deadline
 deadline=$((SECONDS + ${SERVE_TIMEOUT:-900}))
-for url in $(cat "$OUT/urls.txt"); do
-    until curl --noproxy '*' -sf -m 5 "$url/models" > /dev/null; do
-        if [ $SECONDS -ge $deadline ]; then echo "timed out waiting for $url (see $OUT/vllm-*.log)" >&2; exit 1; fi
-        sleep 5
+remaining=$N
+while [ "$remaining" -gt 0 ]; do
+    for i in $(seq 0 $((N - 1))); do
+        [ "${done_[$i]}" = 1 ] && continue
+        url="http://$HOST:$((BASE_PORT + i))/v1"
+        if curl --noproxy '*' -sf -m 5 "$url/models" > /dev/null; then
+            done_[$i]=1; remaining=$((remaining - 1)); echo "ready: $url" >&2
+        elif ! alive "$i"; then
+            if [ "${attempts[$i]}" -ge "$START_RETRIES" ]; then
+                echo "server $i died ${attempts[$i]} times, giving up (see $OUT/vllm-$i*.log)" >&2; exit 1
+            fi
+            attempts[$i]=$((attempts[$i] + 1))
+            echo "server $i died, restarting (attempt ${attempts[$i]})" >&2
+            launch "$i" "${attempts[$i]}"
+        fi
     done
-    echo "ready: $url" >&2
+    [ "$remaining" -eq 0 ] && break
+    if [ $SECONDS -ge $deadline ]; then echo "timed out waiting for servers (see $OUT/vllm-*.log)" >&2; exit 1; fi
+    sleep 5
 done
 paste -sd, "$OUT/urls.txt"
