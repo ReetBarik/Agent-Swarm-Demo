@@ -38,6 +38,14 @@ case "${MODE}" in
   *) echo "Error: MODE must be 'batched' or 'request', got '${MODE}'" >&2; exit 1 ;;
 esac
 
+# Compute nodes have no direct internet access: pip needs the ALCF proxy to reach PyPI and
+# GitHub (verified from a compute node: direct connections time out, via proxy they work).
+# Only set when the caller has not set one.
+if [[ -z "${HTTPS_PROXY}" && -z "${https_proxy}" ]]; then
+    export HTTP_PROXY=http://proxy.alcf.anl.gov:3128 HTTPS_PROXY=http://proxy.alcf.anl.gov:3128
+    export http_proxy="${HTTP_PROXY}" https_proxy="${HTTPS_PROXY}"
+fi
+
 # Load the modules
 module load frameworks
 module load mpifileutils
@@ -55,6 +63,15 @@ NODES=$(cat "${PBS_NODEFILE}" | wc -l)
 RUN_DIR="${REPO_DIR}/runs/${PBS_JOBID%%.*}"
 mkdir -p "${RUN_DIR}"
 
+export HF_HOME=/tmp/hf_home
+export VLLM_CACHE_ROOT=/tmp/hf_home/hub/.vllm_cache
+
+# SKIP_STAGING=1 reuses what an earlier run in the same allocation already copied to every
+# node's /tmp (venv, weights, vLLM cache). Default (unset) stages everything.
+if [[ "${SKIP_STAGING:-0}" == "1" ]]; then
+    echo "SKIP_STAGING=1: reusing /tmp/_env, /tmp/hf_home from an earlier run"
+    source /tmp/_env/bin/activate
+else
 # Compile bcast (copies files from the parallel file system to /tmp on every node)
 mpicc -O2 -o "${RUN_DIR}/bcast" "${REPO_DIR}/aurora/tools/bcast.c"
 
@@ -76,15 +93,14 @@ fi
 MODEL_TMP_PATH=/tmp/hf_home/hub/
 mpiexec -np "${NODES}" -ppn 1 --cpu-bind numa "${RUN_DIR}/bcast" \
   "$MODEL_FLARE_PATH" "$MODEL_TMP_PATH"
-export HF_HOME=/tmp/hf_home
 
 # Pre-build vLLM model-info cache and move to other nodes
-export VLLM_CACHE_ROOT=/tmp/hf_home/hub/.vllm_cache
 echo "Building vLLM model-info cache in ${VLLM_CACHE_ROOT} ..."
 python "${REPO_DIR}/aurora/tools/vllm_build_model_cache.py"
 echo "Cache build complete."
 mpiexec -np "${NODES}" -ppn 1 --cpu-bind numa "${RUN_DIR}/bcast" --no-root-write \
   "$VLLM_CACHE_ROOT" /tmp/hf_home/hub
+fi
 
 # Other env variables
 export TMPDIR=/tmp
